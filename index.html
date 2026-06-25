@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Vital Sum - MTG Tracker</title>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Crimson+Pro:wght@400;600;800&display=swap" rel="stylesheet">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/persist@3.x.x/dist/cdn.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        gothic: {
+                            bg: '#0a0a0c', surface: '#141214', border: '#2e2225',
+                            red: '#8a1c1c', gold: '#a68a56', text: '#d6c8c4', muted: '#7a6a68'
+                        }
+                    },
+                    fontFamily: { heading: ['Cinzel', 'serif'], body: ['"Crimson Pro"', 'serif'] },
+                    animation: {
+                        'death-fade': 'deathFade 2s ease-in-out forwards',
+                        'death-text': 'deathText 3s ease-in-out forwards'
+                    },
+                    keyframes: {
+                        deathFade: { '0%': { opacity: '0' }, '100%': { opacity: '1' } },
+                        deathText: { '0%': { opacity: '0', transform: 'scale(0.8)' }, '30%': { opacity: '1', transform: 'scale(1)' }, '100%': { opacity: '1', transform: 'scale(1)' } }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        * { user-select: none; -webkit-tap-highlight-color: transparent; }
+        body { overscroll-behavior-y: contain; }
+        ::-webkit-scrollbar { display: none; }
+        .value-pop { animation: pop 0.15s ease-out; }
+        @keyframes pop {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.1); color: #fff; text-shadow: 0 0 15px rgba(138, 28, 28, 0.8); }
+            100% { transform: scale(1); }
+        }
+        .gothic-panel { box-shadow: inset 0 0 20px rgba(0,0,0,0.5); }
+    </style>
+
+    <script>
+        document.addEventListener('alpine:init', () => {
+            // Use standard function syntax so `this` context works for $persist
+            Alpine.data('vitalSum', function () {
+                return {
+                    // PERSISTENT STATE (Saves to localStorage)
+                    life: this.$persist(40),
+                    poison: this.$persist(0),
+                    opponents: this.$persist([
+                        { id: 1, name: 'Opponent 1', cmdrDmg: 0 },
+                        { id: 2, name: 'Opponent 2', cmdrDmg: 0 },
+                        { id: 3, name: 'Opponent 3', cmdrDmg: 0 }
+                    ]),
+                    buff: this.$persist({ p: 0, t: 0 }),
+                    mana: this.$persist({ w:0, u:0, b:0, r:0, g:0, c:0 }),
+                    storm: this.$persist(0),
+                    currentPhase: this.$persist(0),
+                    tax: this.$persist({ cmdr1: 0, cmdr2: 0, hasPartner: false }),
+                    customCounters: this.$persist([]), // {id, name, val}
+                    activeModules: this.$persist(['combat', 'mana', 'storm']),
+                    
+                    // TRANSIENT STATE (Resets on reload)
+                    popLife: false,
+                    isDead: false,
+                    showSettings: false,
+                    showCmdrDmg: false,
+                    settingsTab: 'modules',
+                    newCounterName: '',
+                    
+                    phases: [
+                        { id: 'UT', name: 'Untap' }, { id: 'UP', name: 'Upkeep' }, { id: 'DR', name: 'Draw' },
+                        { id: 'M1', name: 'Main 1' }, { id: 'CB', name: 'Combat' }, { id: 'M2', name: 'Main 2' }, { id: 'ED', name: 'End' }
+                    ],
+                    allModules: [
+                        { id: 'combat', name: 'Combat Modifiers', icon: 'fa-khanda' },
+                        { id: 'mana', name: 'Floating Mana', icon: 'fa-droplet' },
+                        { id: 'storm', name: 'Storm Counter', icon: 'fa-bolt' },
+                        { id: 'phases', name: 'Turn Phases', icon: 'fa-hourglass-half' },
+                        { id: 'tax', name: 'Commander Tax', icon: 'fa-coins' },
+                        { id: 'custom', name: 'Custom Counters', icon: 'fa-tags' }
+                    ],
+
+                    holdTimer: null,
+                    holdInterval: null,
+                    wasHeld: false,
+
+                    init() {
+                        // Check if loaded into a dead state
+                        if(this.life <= 0) this.isDead = true;
+                    },
+
+                    modifyLife(amount) {
+                        this.life += amount;
+                        this.popLife = false;
+                        setTimeout(() => this.popLife = true, 10);
+                        if(navigator.vibrate) navigator.vibrate(15);
+                        
+                        if(this.life <= 0 && amount < 0 && !this.isDead) {
+                            this.isDead = true;
+                            if(navigator.vibrate) navigator.vibrate([100, 50, 100, 50, 300]);
+                        }
+                    },
+
+                    startLifeInteraction(amount) {
+                        this.wasHeld = false;
+                        this.holdTimer = setTimeout(() => {
+                            this.wasHeld = true;
+                            this.modifyLife(amount * 10);
+                            if(navigator.vibrate) navigator.vibrate(50);
+                            
+                            this.holdInterval = setInterval(() => {
+                                this.modifyLife(amount * 10);
+                                if(navigator.vibrate) navigator.vibrate(50);
+                            }, 250); 
+                        }, 400); 
+                    },
+                    endLifeInteraction(amount) {
+                        clearTimeout(this.holdTimer);
+                        clearInterval(this.holdInterval);
+                        if (!this.wasHeld && amount !== 0) this.modifyLife(amount);
+                    },
+
+                    modifyCmdrDmg(oppId, amount) {
+                        let opp = this.opponents.find(o => o.id === oppId);
+                        if (!opp) return;
+                        if (amount < 0 && opp.cmdrDmg <= 0) return; 
+                        opp.cmdrDmg += amount;
+                        this.modifyLife(-amount);
+                    },
+
+                    resetGame() {
+                        this.life = 40;
+                        this.poison = 0;
+                        this.isDead = false;
+                        this.opponents.forEach(o => o.cmdrDmg = 0);
+                        this.buff.p = 0; this.buff.t = 0;
+                        this.storm = 0;
+                        this.currentPhase = 0;
+                        this.tax.cmdr1 = 0; this.tax.cmdr2 = 0;
+                        this.customCounters.forEach(c => c.val = 0);
+                        Object.keys(this.mana).forEach(k => this.mana[k] = 0);
+                        this.showSettings = false;
+                    },
+                    
+                    addOpponent() { if(this.opponents.length < 5) this.opponents.push({ id: Date.now(), name: `Opponent ${this.opponents.length + 1}`, cmdrDmg: 0 }); },
+                    removeOpponent(id) { this.opponents = this.opponents.filter(o => o.id !== id); },
+
+                    addCustomCounter() {
+                        if (this.newCounterName.trim() === '') return;
+                        this.customCounters.push({ id: Date.now(), name: this.newCounterName.trim(), val: 0 });
+                        this.newCounterName = '';
+                    },
+                    removeCustomCounter(id) {
+                        this.customCounters = this.customCounters.filter(c => c.id !== id);
+                    },
+
+                    toggleModule(id) {
+                        if (this.activeModules.includes(id)) {
+                            this.activeModules = this.activeModules.filter(m => m !== id);
+                        } else {
+                            this.activeModules.push(id);
+                        }
+                    },
+                    moveModule(id, dir) {
+                        const idx = this.activeModules.indexOf(id);
+                        if (idx === -1) return;
+                        const newIdx = idx + dir;
+                        if (newIdx < 0 || newIdx >= this.activeModules.length) return;
+                        const temp = this.activeModules[idx];
+                        this.activeModules[idx] = this.activeModules[newIdx];
+                        this.activeModules[newIdx] = temp;
+                    },
+                    
+                    getInactiveModules() {
+                        return this.allModules.filter(m => !this.activeModules.includes(m.id));
+                    }
+                }
+            })
+        })
+    </script>
+</head>
+<body class="bg-gothic-bg text-gothic-text h-[100dvh] flex flex-col font-body overflow-hidden" x-data="vitalSum">
+
+    <nav class="flex justify-between items-center px-4 py-3 bg-gothic-surface border-b border-gothic-border shadow-md z-10">
+        <button @click="showSettings = true" class="text-gothic-muted hover:text-gothic-gold transition-colors text-lg p-2 active:scale-90">
+            <i class="fa-solid fa-cog"></i>
+        </button>
+        <h1 class="text-xl font-heading font-bold tracking-[0.2em] text-gothic-gold drop-shadow-md">VITAL SUM</h1>
+        <button @click="resetGame()" class="text-gothic-muted hover:text-gothic-red transition-colors text-lg p-2 active:scale-90">
+            <i class="fa-solid fa-skull"></i>
+        </button>
+    </nav>
+
+    <div class="relative flex-1 flex bg-gradient-to-b from-gothic-surface to-gothic-bg border-b-2 border-gothic-border overflow-hidden gothic-panel">
+        <div class="absolute inset-0 flex pointer-events-none opacity-20 text-gothic-muted items-center justify-between px-6 z-0">
+            <i class="fa-solid fa-chevron-left text-2xl"></i>
+            <i class="fa-solid fa-chevron-right text-2xl"></i>
+        </div>
+
+        <div class="flex-1 active:bg-gothic-red/10 transition-colors duration-200 z-10"
+             @touchstart.prevent="startLifeInteraction(-1)" @touchend.prevent="endLifeInteraction(-1)"
+             @mousedown="startLifeInteraction(-1)" @mouseup="endLifeInteraction(-1)" @mouseleave="endLifeInteraction(0)">
+        </div>
+
+        <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
+            <span class="text-xs font-heading tracking-widest text-gothic-muted mb-1 uppercase">Life Essence</span>
+            <span class="text-9xl font-extrabold leading-none tracking-tighter drop-shadow-2xl transition-transform" 
+                  :class="{ 'value-pop': popLife, 'text-gothic-red': life <= 5 }" x-text="life"></span>
+        </div>
+
+        <div class="flex-1 active:bg-white/5 transition-colors duration-200 z-10"
+             @touchstart.prevent="startLifeInteraction(1)" @touchend.prevent="endLifeInteraction(1)"
+             @mousedown="startLifeInteraction(1)" @mouseup="endLifeInteraction(1)" @mouseleave="endLifeInteraction(0)">
+        </div>
+    </div>
+
+    <div class="flex bg-gothic-surface shadow-inner h-16 border-b border-gothic-border">
+        <div class="flex-1 flex items-center justify-between px-6 border-r border-gothic-border">
+            <button class="w-8 h-8 rounded text-gothic-muted active:text-green-600 active:scale-90 transition-all flex items-center justify-center" @click="poison = Math.max(0, poison - 1)"><i class="fa-solid fa-minus text-sm"></i></button>
+            <div class="flex flex-col items-center">
+                <span class="text-2xl font-bold text-green-700 leading-none" x-text="poison"></span>
+                <span class="text-[9px] font-heading text-gothic-muted uppercase tracking-wider mt-1">Poison</span>
+            </div>
+            <button class="w-8 h-8 rounded text-gothic-muted active:text-green-600 active:scale-90 transition-all flex items-center justify-center" @click="poison++"><i class="fa-solid fa-plus text-sm"></i></button>
+        </div>
+
+        <button class="flex-1 flex flex-col items-center justify-center active:bg-gothic-border/50 transition-colors text-gothic-red" @click="showCmdrDmg = true">
+            <i class="fa-solid fa-shield-blood text-xl mb-1"></i>
+            <span class="text-[9px] font-heading uppercase text-gothic-muted tracking-wider">Commander Dmg</span>
+        </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 bg-gothic-bg pb-10">
+        <template x-for="modId in activeModules" :key="modId">
+            <div>
+                
+                <div x-show="modId === 'combat'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border relative overflow-hidden">
+                    <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest mb-3 text-center">Combat Modifiers</h2>
+                    <div class="flex gap-4">
+                        <div class="flex-1 bg-gothic-bg rounded p-2 flex items-center justify-between border border-gothic-border">
+                            <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="buff.p--"><i class="fa-solid fa-minus"></i></button>
+                            <div class="text-2xl font-bold text-white"><span x-show="buff.p > 0" class="text-gothic-muted">+</span><span x-text="buff.p"></span></div>
+                            <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="buff.p++"><i class="fa-solid fa-plus"></i></button>
+                        </div>
+                        <div class="flex items-center text-xl font-black text-gothic-muted font-heading">/</div>
+                        <div class="flex-1 bg-gothic-bg rounded p-2 flex items-center justify-between border border-gothic-border">
+                            <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="buff.t--"><i class="fa-solid fa-minus"></i></button>
+                            <div class="text-2xl font-bold text-white"><span x-show="buff.t > 0" class="text-gothic-muted">+</span><span x-text="buff.t"></span></div>
+                            <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="buff.t++"><i class="fa-solid fa-plus"></i></button>
+                        </div>
+                    </div>
+                </div>
+
+                <div x-show="modId === 'mana'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border relative">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest">Floating Mana</h2>
+                        <button class="text-[10px] font-heading tracking-wider text-gothic-muted hover:text-gothic-red active:scale-95" @click="Object.keys(mana).forEach(k => mana[k] = 0)">Clear Pool</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <template x-for="col in [ {k:'w',bg:'bg-[#cfcabb]',t:'text-stone-900',l:'W'}, {k:'u',bg:'bg-[#68859c]',t:'text-stone-900',l:'U'}, {k:'b',bg:'bg-[#403a39]',t:'text-stone-300',l:'B'}, {k:'r',bg:'bg-[#8c3535]',t:'text-stone-200',l:'R'}, {k:'g',bg:'bg-[#517358]',t:'text-stone-900',l:'G'}, {k:'c',bg:'bg-[#706c6b]',t:'text-stone-200',l:'C'} ]" :key="col.k">
+                            <div class="flex items-center justify-between bg-gothic-bg p-1.5 rounded border border-gothic-border">
+                                <div :class="col.bg + ' ' + col.t" class="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shadow-inner font-heading" x-text="col.l"></div>
+                                <span class="text-xl font-bold w-6 text-center" x-text="mana[col.k]"></span>
+                                <div class="flex flex-col">
+                                    <button class="w-8 h-5 text-gothic-muted active:text-white active:scale-90" @click="mana[col.k]++"><i class="fa-solid fa-plus text-[10px]"></i></button>
+                                    <button class="w-8 h-5 text-gothic-muted active:text-white active:scale-90" @click="mana[col.k] = Math.max(0, mana[col.k] - 1)"><i class="fa-solid fa-minus text-[10px]"></i></button>
+                                </div>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+
+                <div x-show="modId === 'storm'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border flex justify-between items-center">
+                    <div class="flex flex-col">
+                        <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest mb-1">Storm Count</h2>
+                        <button class="text-[10px] text-gothic-muted text-left hover:text-white active:scale-95" @click="storm = 0">Reset Count</button>
+                    </div>
+                    <div class="flex items-center gap-4">
+                        <button class="w-10 h-10 bg-gothic-bg rounded border border-gothic-border text-gothic-muted active:bg-white/5 active:scale-90" @click="storm = Math.max(0, storm - 1)"><i class="fa-solid fa-minus text-sm"></i></button>
+                        <span class="text-4xl font-bold text-blue-400 w-12 text-center" x-text="storm"></span>
+                        <button class="w-10 h-10 bg-gothic-bg rounded border border-gothic-border text-gothic-muted active:bg-white/5 active:scale-90" @click="storm++"><i class="fa-solid fa-plus text-sm"></i></button>
+                    </div>
+                </div>
+
+                <div x-show="modId === 'phases'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border">
+                    <div class="flex justify-between items-center mb-3">
+                        <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest">Phase Tracker</h2>
+                        <button class="text-[10px] font-heading tracking-wider text-gothic-muted hover:text-white active:scale-95" @click="currentPhase = 0"><i class="fa-solid fa-rotate-left mr-1"></i>Restart Turn</button>
+                    </div>
+                    <div class="flex justify-between items-center relative">
+                        <div class="absolute top-1/2 left-0 w-full h-[1px] bg-gothic-border z-0"></div>
+                        <template x-for="(phase, index) in phases" :key="phase.id">
+                            <button @click="currentPhase = index" 
+                                    class="w-10 h-10 rounded-full border-2 bg-gothic-surface z-10 font-heading text-xs font-bold transition-all flex justify-center items-center shadow-lg"
+                                    :class="currentPhase === index ? 'border-gothic-gold text-gothic-gold shadow-[0_0_10px_rgba(166,138,86,0.3)] scale-110' : 'border-gothic-border text-gothic-muted hover:border-gothic-muted'">
+                                <span x-text="phase.id"></span>
+                            </button>
+                        </template>
+                    </div>
+                    <div class="text-center mt-3 text-sm font-bold text-gothic-text" x-text="phases[currentPhase].name"></div>
+                </div>
+
+                <div x-show="modId === 'tax'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest">Commander Tax</h2>
+                        <label class="flex items-center gap-2 text-[10px] font-heading text-gothic-muted cursor-pointer">
+                            <input type="checkbox" x-model="tax.hasPartner" class="accent-gothic-red w-3 h-3 rounded"> Partner
+                        </label>
+                    </div>
+                    
+                    <div class="space-y-3">
+                        <div class="flex justify-between items-center bg-gothic-bg p-2 rounded border border-gothic-border">
+                            <div class="flex flex-col">
+                                <span class="text-sm font-bold">Primary Casts</span>
+                                <span class="text-[10px] font-heading text-gothic-red">Tax: +<span x-text="tax.cmdr1 * 2"></span> Mana</span>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="tax.cmdr1 = Math.max(0, tax.cmdr1 - 1)"><i class="fa-solid fa-minus"></i></button>
+                                <span class="text-2xl font-bold w-6 text-center" x-text="tax.cmdr1"></span>
+                                <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="tax.cmdr1++"><i class="fa-solid fa-plus"></i></button>
+                            </div>
+                        </div>
+
+                        <div x-show="tax.hasPartner" class="flex justify-between items-center bg-gothic-bg p-2 rounded border border-gothic-border">
+                            <div class="flex flex-col">
+                                <span class="text-sm font-bold">Partner Casts</span>
+                                <span class="text-[10px] font-heading text-gothic-red">Tax: +<span x-text="tax.cmdr2 * 2"></span> Mana</span>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="tax.cmdr2 = Math.max(0, tax.cmdr2 - 1)"><i class="fa-solid fa-minus"></i></button>
+                                <span class="text-2xl font-bold w-6 text-center" x-text="tax.cmdr2"></span>
+                                <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="tax.cmdr2++"><i class="fa-solid fa-plus"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div x-show="modId === 'custom'" class="bg-gothic-surface p-4 rounded-lg shadow-lg border border-gothic-border">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest">Custom Counters</h2>
+                    </div>
+
+                    <div class="flex gap-2 mb-4">
+                        <input type="text" x-model="newCounterName" @keydown.enter="addCustomCounter()" placeholder="e.g. Energy, Rads..." class="flex-1 bg-gothic-bg border border-gothic-border rounded px-3 py-1.5 text-sm text-white focus:outline-none focus:border-gothic-gold placeholder-gothic-muted/50">
+                        <button @click="addCustomCounter()" class="bg-gothic-border text-white px-3 py-1.5 rounded text-xs font-heading tracking-widest active:scale-95"><i class="fa-solid fa-plus"></i></button>
+                    </div>
+
+                    <div class="space-y-2">
+                        <template x-for="counter in customCounters" :key="counter.id">
+                            <div class="flex items-center justify-between bg-gothic-bg p-2 rounded border border-gothic-border">
+                                <div class="flex items-center gap-2 flex-1">
+                                    <button class="text-gothic-red/50 hover:text-gothic-red active:scale-90 text-xs" @click="removeCustomCounter(counter.id)"><i class="fa-solid fa-xmark"></i></button>
+                                    <span class="font-bold text-sm truncate" x-text="counter.name"></span>
+                                </div>
+                                <div class="flex items-center gap-3">
+                                    <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="counter.val = Math.max(0, counter.val - 1)"><i class="fa-solid fa-minus"></i></button>
+                                    <span class="text-2xl font-bold w-8 text-center text-indigo-300" x-text="counter.val"></span>
+                                    <button class="w-8 h-8 text-gothic-muted active:text-white active:scale-90" @click="counter.val++"><i class="fa-solid fa-plus"></i></button>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="customCounters.length === 0" class="text-center text-xs text-gothic-muted italic">No custom counters added.</div>
+                    </div>
+                </div>
+
+            </div>
+        </template>
+        
+        <div x-show="activeModules.length === 0" class="text-center p-8 border border-dashed border-gothic-border rounded text-gothic-muted text-sm font-heading">
+            No modules active.<br>Add some in Settings.
+        </div>
+    </div>
+
+    <div x-show="showCmdrDmg" class="absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex flex-col p-4" style="display: none;" 
+         x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 scale-95" x-transition:enter-end="opacity-100 scale-100"
+         x-transition:leave="transition ease-in duration-200" x-transition:leave-start="opacity-100 scale-100" x-transition:leave-end="opacity-0 scale-95">
+        <div class="bg-gothic-surface flex-1 rounded-xl border border-gothic-border p-4 shadow-2xl flex flex-col relative overflow-hidden gothic-panel">
+            <div class="flex justify-between items-center mb-4 border-b border-gothic-border pb-4">
+                <div>
+                    <h2 class="text-xl font-heading font-bold text-gothic-red tracking-widest">Commander Damage</h2>
+                    <p class="text-[10px] text-gothic-muted font-heading uppercase tracking-wider mt-1">Automatically alters life total</p>
+                </div>
+                <button @click="showCmdrDmg = false" class="text-gothic-muted hover:text-white text-xl active:scale-90 transition-transform"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="space-y-3 overflow-y-auto flex-1">
+                <template x-for="opp in opponents" :key="opp.id">
+                    <div class="bg-gothic-bg p-3 rounded border border-gothic-border flex items-center justify-between transition-colors" :class="{'border-gothic-red bg-gothic-red/10': opp.cmdrDmg >= 21}">
+                        <div class="flex flex-col">
+                            <span class="font-bold text-lg font-heading tracking-wide" x-text="opp.name"></span>
+                            <span class="text-xs text-gothic-red font-bold uppercase tracking-widest" x-show="opp.cmdrDmg >= 21">Lethal</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button class="w-10 h-10 bg-gothic-surface rounded border border-gothic-border text-sm active:bg-gothic-border active:scale-90 transition-all" @click="modifyCmdrDmg(opp.id, -1)"><i class="fa-solid fa-minus"></i></button>
+                            <span class="text-3xl font-bold w-12 text-center" x-text="opp.cmdrDmg"></span>
+                            <button class="w-10 h-10 bg-gothic-surface rounded border border-gothic-border text-sm active:bg-gothic-border active:scale-90 transition-all" @click="modifyCmdrDmg(opp.id, 1)"><i class="fa-solid fa-plus text-gothic-red"></i></button>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    <div x-show="showSettings" class="absolute inset-0 z-50 bg-gothic-bg flex flex-col p-6" style="display: none;" 
+         x-transition:enter="transform ease-out duration-300" x-transition:enter-start="translate-y-full" x-transition:enter-end="translate-y-0" 
+         x-transition:leave="transform ease-in duration-200" x-transition:leave-start="translate-y-0" x-transition:leave-end="translate-y-full">
+        
+        <div class="flex justify-between items-center mb-6 border-b border-gothic-border pb-4">
+            <h2 class="text-2xl font-heading font-bold text-gothic-gold tracking-widest">Settings</h2>
+            <button @click="showSettings = false" class="text-gothic-muted text-2xl active:scale-90 transition-transform"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="flex gap-2 mb-6">
+            <button class="flex-1 py-2 font-heading tracking-widest text-xs uppercase border-b-2 transition-colors"
+                    :class="settingsTab === 'modules' ? 'border-gothic-gold text-gothic-gold' : 'border-transparent text-gothic-muted'"
+                    @click="settingsTab = 'modules'">Dashboard</button>
+            <button class="flex-1 py-2 font-heading tracking-widest text-xs uppercase border-b-2 transition-colors"
+                    :class="settingsTab === 'game' ? 'border-gothic-gold text-gothic-gold' : 'border-transparent text-gothic-muted'"
+                    @click="settingsTab = 'game'">Game Data</button>
+        </div>
+
+        <div class="space-y-8 overflow-y-auto pb-10 h-full">
+            
+            <div x-show="settingsTab === 'modules'" class="space-y-6">
+                
+                <div>
+                    <h3 class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest mb-3">Active Layout (Top to Bottom)</h3>
+                    <div class="space-y-2">
+                        <template x-for="modId in activeModules" :key="modId">
+                            <div class="flex justify-between items-center bg-gothic-surface p-3 rounded border border-gothic-gold shadow-[0_0_10px_rgba(166,138,86,0.1)]">
+                                <div class="flex items-center gap-3">
+                                    <i class="fa-solid w-5 text-center text-gothic-gold" :class="allModules.find(m => m.id === modId).icon"></i>
+                                    <span x-text="allModules.find(m => m.id === modId).name" class="font-heading font-bold text-sm tracking-wider text-white"></span>
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <button class="w-8 h-8 bg-gothic-bg rounded border border-gothic-border text-gothic-muted active:scale-90" @click="moveModule(modId, -1)"><i class="fa-solid fa-chevron-up"></i></button>
+                                    <button class="w-8 h-8 bg-gothic-bg rounded border border-gothic-border text-gothic-muted active:scale-90" @click="moveModule(modId, 1)"><i class="fa-solid fa-chevron-down"></i></button>
+                                    <button class="ml-2 px-3 py-1 bg-gothic-bg border border-gothic-red text-gothic-red rounded text-[10px] font-bold uppercase active:scale-90" @click="toggleModule(modId)">Hide</button>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="activeModules.length === 0" class="text-xs text-gothic-muted italic">Dashboard is empty.</div>
+                    </div>
+                </div>
+
+                <div>
+                    <h3 class="text-[10px] font-heading text-gothic-muted uppercase tracking-widest mb-3">Available Modules</h3>
+                    <div class="space-y-2 opacity-70">
+                        <template x-for="mod in getInactiveModules()" :key="mod.id">
+                            <div class="flex justify-between items-center bg-gothic-bg p-3 rounded border border-gothic-border">
+                                <div class="flex items-center gap-3">
+                                    <i class="fa-solid w-5 text-center text-gothic-muted" :class="mod.icon"></i>
+                                    <span x-text="mod.name" class="font-heading font-bold text-sm tracking-wider text-gothic-muted"></span>
+                                </div>
+                                <div>
+                                    <button class="px-3 py-1 bg-gothic-surface border border-gothic-gold text-gothic-gold rounded text-[10px] font-bold uppercase active:scale-90" @click="toggleModule(mod.id)">Add</button>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="getInactiveModules().length === 0" class="text-xs text-gothic-muted italic">All modules are active.</div>
+                    </div>
+                </div>
+            </div>
+
+            <div x-show="settingsTab === 'game'" class="space-y-8">
+                <div>
+                    <label class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest block mb-3">Starting Life</label>
+                    <div class="flex gap-4">
+                        <button class="flex-1 bg-gothic-surface border border-gothic-border py-3 rounded font-heading font-bold tracking-widest active:bg-gothic-border active:scale-95 transition-all text-sm" @click="life = 40; showSettings = false">Commander (40)</button>
+                        <button class="flex-1 bg-gothic-surface border border-gothic-border py-3 rounded font-heading font-bold tracking-widest active:bg-gothic-border active:scale-95 transition-all text-sm" @click="life = 20; showSettings = false">Standard (20)</button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex justify-between items-end mb-3">
+                        <label class="text-[10px] font-heading text-gothic-gold uppercase tracking-widest block">Opponents</label>
+                        <button class="text-[10px] text-gothic-muted hover:text-white active:scale-90 transition-all font-heading tracking-wider uppercase" @click="addOpponent()"><i class="fa-solid fa-plus mr-1"></i> Add Foe</button>
+                    </div>
+                    <div class="space-y-2">
+                        <template x-for="opp in opponents" :key="opp.id">
+                            <div class="flex gap-2">
+                                <input type="text" x-model="opp.name" class="flex-1 bg-gothic-surface border border-gothic-border rounded px-4 py-2 text-white font-heading tracking-wide focus:outline-none focus:border-gothic-gold transition-colors">
+                                <button class="w-12 bg-gothic-surface border border-gothic-border text-gothic-muted rounded flex items-center justify-center active:bg-gothic-red/20 active:text-gothic-red active:scale-95 transition-all" @click="removeOpponent(opp.id)">
+                                    <i class="fa-solid fa-skull"></i>
+                                </button>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+                
+                <div class="pt-4 border-t border-gothic-border">
+                   <button @click="resetGame()" class="w-full bg-gothic-surface border border-gothic-red text-gothic-red font-heading font-bold tracking-widest py-4 rounded active:bg-gothic-red active:text-white active:scale-95 transition-all">
+                       Reset Match Completely
+                   </button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <div x-show="isDead" style="display: none;" class="absolute inset-0 z-[100] bg-black flex flex-col items-center justify-center animate-death-fade pointer-events-auto">
+        <h1 class="font-heading text-6xl md:text-8xl font-black text-[#660000] tracking-[0.3em] uppercase drop-shadow-[0_0_20px_rgba(102,0,0,0.8)] animate-death-text ml-[0.3em]">
+            You Died
+        </h1>
+        <div class="mt-20 flex gap-6 opacity-0" style="animation: deathFade 1s ease-in-out 2.5s forwards;">
+            <button @click="resetGame()" class="px-6 py-3 border border-gothic-gold text-gothic-gold font-heading uppercase tracking-widest text-sm hover:bg-gothic-gold hover:text-black transition-colors">
+                Resurrect
+            </button>
+            <button @click="isDead = false" class="px-6 py-3 border border-gothic-border text-gothic-muted font-heading uppercase tracking-widest text-sm hover:text-white transition-colors">
+                Accept Fate
+            </button>
+        </div>
+    </div>
+
+</body>
+</html>
